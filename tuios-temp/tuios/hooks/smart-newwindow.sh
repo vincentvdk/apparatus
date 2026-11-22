@@ -22,9 +22,35 @@
 
 set -o pipefail
 
-# Configuration
-TUIOS_BIN="/home/vincent/.local/bin/tuios"
-DISTROBOX_HOMES="/home/vincent/distrobox-homes"
+# Hooks run with a scrubbed environment (minimal PATH, often no HOME):
+# resolve the user's home from the passwd database as a fallback.
+APPARATUS_HOME="${HOME:-$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6)}"
+
+# Resolve the tuios binary (no `command -v` under the minimal PATH): prefer
+# the fixed path baked into the Apparatus OS image, then the per-user location.
+# Override with TUIOS_BIN in the environment.
+TUIOS_BIN="${TUIOS_BIN:-}"
+if [ -z "$TUIOS_BIN" ]; then
+  for _c in /usr/local/bin/tuios "$APPARATUS_HOME/.local/bin/tuios" /usr/bin/tuios; do
+    if [ -x "$_c" ]; then TUIOS_BIN="$_c"; break; fi
+  done
+fi
+# Resolve the distrobox binaries the same way (the pane process is exec'd by
+# the daemon, whose PATH is minimal). On the host they are /usr/bin/distrobox
+# and /usr/bin/distrobox-list; when the daemon runs with a container mount
+# namespace, the host root is visible at /run/host.
+DISTROBOX_BIN="${DISTROBOX_BIN:-}"
+if [ -z "$DISTROBOX_BIN" ]; then
+  for _c in /usr/bin/distrobox /usr/local/bin/distrobox /run/host/usr/bin/distrobox "$APPARATUS_HOME/.local/bin/distrobox"; do
+    if [ -x "$_c" ]; then DISTROBOX_BIN="$_c"; break; fi
+  done
+fi
+DISTROBOX_LIST_BIN="${DISTROBOX_LIST_BIN:-}"
+if [ -z "$DISTROBOX_LIST_BIN" ]; then
+  for _c in /usr/bin/distrobox-list /usr/local/bin/distrobox-list /run/host/usr/bin/distrobox-list "$APPARATUS_HOME/.local/bin/distrobox-list"; do
+    if [ -x "$_c" ]; then DISTROBOX_LIST_BIN="$_c"; break; fi
+  done
+fi
 
 # Debug logging
 DEBUG_LOG="/tmp/tuios-smart-newwindow-debug.log"
@@ -90,9 +116,9 @@ if [ -n "$name" ]; then
     # where the user lands when entering the container.
     
     # Create a new window that enters the distrobox directly
-    log "Running: $TUIOS_BIN new-window $name ${sflag[*]} -- distrobox enter $name"
+    log "Running: $TUIOS_BIN new-window $name ${sflag[*]} -- "$DISTROBOX_BIN" enter $name"
     
-    out=$("$TUIOS_BIN" new-window "$name" "${sflag[@]}" -- distrobox enter "$name" 2>&1)
+    out=$("$TUIOS_BIN" new-window "$name" "${sflag[@]}" -- "$DISTROBOX_BIN" enter "$name" 2>&1)
     log "new-window output: $out"
 else
     log "No distrobox detected, creating plain window"

@@ -65,6 +65,18 @@ butler sync mybox
 butler  # Navigate to "Skip List"
 ```
 
+## TUIOS (terminal multiplexer)
+
+- **Never start tuios from inside a distrobox.** The tuios daemon runs on the host only; distroboxes are entered via panes (`distrobox enter <name>` as the pane process, driven by the hooks). Starting tuios in a box trips the nested-session guard, and gives the daemon a container HOME/mount namespace (breaks `distrobox` lookup and the `distrobox-homes` heuristics).
+- The tuios config is **host-only**: `~/.config/tuios/` on the host, baked into the image at `/usr/share/apparatus/tuios/`. Do NOT add `tuios` to butler's synced config list. Source of truth in this repo: `tuios-temp/tuios/`.
+- Model: space = customer/distrobox (validated against `distrobox-list`, never against `~/distrobox-homes` dirs), session = piece of work in that space, workspace = aspect (<=9), window = pane. Hooks: `prefix+l` launcher, `prefix+alt+n` new session in space, `prefix+-`/`|`/`\` smart splits, `prefix+c` smart new window, `after-new-window`/`after-workspace-switch` daemon hooks auto-enter the space's distrobox.
+- Hooks run with a scrubbed env (minimal PATH, often no HOME): always resolve `TUIOS_BIN`/`DISTROBOX_BIN`/`DISTROBOX_LIST_BIN` and home via the `APPARATUS_HOME`/`getent` fallback pattern in `tuios-temp/tuios/hooks/detect-distrobox.sh`. No hardcoded usernames or home paths.
+- **Never pass a directory to a pane creation** (`--cwd` etc.): `distrobox enter <name>` enters the box's custom home automatically. Panes inherit cwd from the session/focused pane; the hooks only ever *read* cwd (detection/space inference), never set it.
+- Daemon-side `[hooks]` load only at daemon start: after changing them, `tuios kill-server` + start again from a **host** terminal (`restart-server` did not reload hooks in v0.13.3).
+- Install tuios (pin >= v0.13.3) at `/usr/local/bin/tuios` in the OS image, plus `fzf` and `jq` packages. v0.8.5 lacks spaces/`switch-session` and silently breaks the launcher.
+- Known upstream bug (see `ISSUES.md`): nested-attach guard compares raw pty dev_t, which collides between host and container devpts -> false "You are inside session" on the host. Workaround: `startup.session = "main"`.
+- Docs: `docs/tuios.md` (Zensical). Update it in the same commit as any tuios change.
+
 ## Versioning
 
 - Semantic versioning via git tags `vX.Y.Z` on `main`; see `docs/releases.md`

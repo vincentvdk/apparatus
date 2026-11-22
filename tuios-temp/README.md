@@ -1,6 +1,6 @@
 # TUIOS Configuration for Apparatus OS
 
-Host-based tuios configuration with distrobox integration. Tested on Apparatus OS (Fedora, Hyprland, kitty) with tuios v0.13.3.
+Host-only tuios configuration with distrobox integration via panes. The config exists **only on the host** (`~/.config/tuios/`, baked into the OS image at `/usr/share/apparatus/tuios/`); it is NOT synced to distroboxes by butler, and tuios is never started inside a distrobox. Tested on Apparatus OS (Fedora, Hyprland, kitty). Note: the box used during development ran tuios v0.8.5 — pin a current release (>= v0.13.x) at /usr/local/bin/tuios in the OS image.
 
 ## Architecture
 
@@ -13,12 +13,12 @@ Host (tuios daemon runs here, in kitty)
         └── workspace 3 → window: distrobox enter autops (agent)
 ```
 
-- **tuios daemon runs on the HOST** — not inside distroboxes
+- **tuios daemon runs on the HOST** — tuios is never started inside a distrobox; boxes are only entered via panes (`distrobox enter <name>` as the pane process). The shared socket exists so panes can talk to the daemon, not so boxes can start sessions.
 - **Space = Customer** (maps to distrobox name)
 - **Session = piece of work** in that customer's space
 - **Workspace = aspect** of the work (edit, serve, agents, logs)
 - **Window = single pane** that runs `distrobox enter <name>`
-- Shared socket via `~/.local/share/tuios` so distroboxes can also attach
+- Shared socket via `~/.local/share/tuios` so pane processes (incl. inside distroboxes) can talk to the host daemon
 
 ## Files
 
@@ -38,16 +38,15 @@ tuios-temp/
 ## Installation
 
 ```bash
-# 1. Install tuios (see https://tuios.dev/docs/getting-started)
-# 2. Install jq (required by hooks)
-sudo dnf install jq
-# 3. Install fzf (optional, for the project launcher picker)
-# 4. Copy config to host:
+# 1. Install tuios at /usr/local/bin/tuios (done by the OS image) and jq:
+sudo dnf install jq          # fzf optional (project launcher picker)
+# 2. On the HOST only, copy config into place (done at image build/first boot):
 cp -r tuios-temp/tuios ~/.config/tuios
 chmod +x ~/.config/tuios/hooks/*.sh
-# 5. Fix the tuios binary path in hooks if different:
-#    Edit TUIOS_BIN= in each hook file
-# 6. Apply config (from outside tuios):
+# 3. Hooks self-resolve the tuios binary (TUIOS_BIN: /usr/local/bin/tuios,
+#    then $HOME/.local/bin/tuios) and the user home (HOME, else getent) —
+#    no per-machine edits needed.
+# 4. Apply config (from outside tuios):
 tuios config apply
 ```
 
@@ -57,6 +56,7 @@ tuios config apply
 |-----|--------|
 | `ctrl+b` | Leader (prefix) key |
 | `prefix+l` | Project launcher — fzf picker to select customer, creates/switches session in their space |
+| `prefix+alt+n` | New session in a space — prompts for name + space (distrobox), first pane is `distrobox enter <space>` |
 | `prefix+-` | Smart split: new pane **below** (same distrobox) |
 | `prefix+\|` | Smart split: new pane **right** (same distrobox) |
 | `prefix+\` | Smart split: new pane **right** (backslash, same distrobox) |

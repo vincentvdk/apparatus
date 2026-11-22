@@ -33,8 +33,19 @@ open_default_window = false
 # WORKSPACES
 # ============================================================================
 [workspaces]
-# Auto-create window when switching to empty workspace
-new_window_when_empty = true
+# Auto-create window when switching to empty workspace: OFF - the
+# after-workspace-switch hook (hooks/workspace-enter.sh) opens the window
+# instead, so it can enter the session's distrobox directly
+new_window_when_empty = false
+
+[hooks]
+# When switching to an empty workspace in a session whose space is a
+# distrobox, open the first pane with `distrobox enter <space>`.
+# Daemon-side hook: loads at daemon start (tuios restart-server).
+after-workspace-switch = "~/.config/tuios/hooks/workspace-enter.sh"
+# When a session whose space is a distrobox starts with a lone plain shell,
+# replace it with `distrobox enter <space>` (hooks/session-enter.sh)
+after-new-window = "~/.config/tuios/hooks/session-enter.sh"
 
 # ============================================================================
 # APPEARANCE
@@ -176,7 +187,7 @@ prefix_rename_window = ['r']
 prefix_review = ['v']
 prefix_rotate_split = ['R']
 prefix_screenshot = ['C']
-prefix_scrollback = ['s']
+prefix_scrollback = ['S']
 prefix_select_0 = ['0']
 prefix_select_1 = ['1']
 prefix_select_2 = ['2']
@@ -227,6 +238,7 @@ launcher = ['alt+space']
 [[keybindings.command]]
 key = "prefix+-"
 type = "shell"
+name = "smart-split-horizontal"
 command = "~/.config/tuios/hooks/smart-split.sh horizontal"
 description = "Smart split: new pane below (distrobox-aware)"
 
@@ -234,6 +246,7 @@ description = "Smart split: new pane below (distrobox-aware)"
 [[keybindings.command]]
 key = "prefix+|"
 type = "shell"
+name = "smart-split-vertical"
 command = "~/.config/tuios/hooks/smart-split.sh vertical"
 description = "Smart split: new pane to the right (distrobox-aware)"
 
@@ -241,16 +254,32 @@ description = "Smart split: new pane to the right (distrobox-aware)"
 [[keybindings.command]]
 key = 'prefix+\'
 type = "shell"
+name = "smart-split-backslash"
 command = "~/.config/tuios/hooks/smart-split.sh vertical"
 description = "Smart split: new pane to the right (backslash)"
 
 # Project launcher (prefix + l)
 # Popup to select a customer and launch their workspace
+# Popup launcher: fzf picker over spaces (distroboxes) and existing sessions;
+# type a new name to create a session in a chosen space
 [[keybindings.command]]
 key = "prefix+l"
 type = "popup"
+name = "project-launcher"
 command = "~/.config/tuios/hooks/project-launcher.sh"
 description = "Launch/switch to customer workspace"
+width = "70%"
+height = "70%"
+
+# New session in a space: prompt for session name + space (distrobox), then
+# create the session filed under the space with a distrobox pane as its first
+# window (hooks/new-session-in-space.sh)
+[[keybindings.command]]
+key = "prefix+alt+n"
+type = "popup"
+name = "new-session-in-space"
+command = "read -r -p 'session name: ' s && read -r -p 'space (distrobox): ' sp && ~/.config/tuios/hooks/new-session-in-space.sh \"$s\" \"$sp\""
+description = "New session in a space (distrobox pane)"
 width = "70%"
 height = "70%"
 
@@ -259,6 +288,7 @@ height = "70%"
 [[keybindings.command]]
 key = "prefix+c"
 type = "shell"
+name = "smart-newwindow"
 command = "~/.config/tuios/hooks/smart-newwindow.sh"
 description = "Smart new window (re-enters workspace distrobox)"
 

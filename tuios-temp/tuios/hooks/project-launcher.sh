@@ -1,28 +1,59 @@
 #!/bin/bash
-# project-launcher.sh - Launch or switch to a customer workspace
-# ================================================================
-# This hook provides an interactive picker (fzf) to select a customer
-# (distrobox) and launch or switch to their session within the
-# customer's space.
+# project-launcher.sh - Launch or switch to a piece of work (session)
+# =====================================================================
+# Bound to prefix+l as a popup ([[keybindings.command]] in config.toml).
 #
 # Apparatus model:
-# - Space = Customer (e.g., "autops", "vo")
-# - Session = Piece of work (e.g., "wharf" for customer "autops")
-# - Workspace = Aspect of work (e.g., "edit", "serve", "agents")
-# - Window = Single pane (shell, editor, agent)
+# - Space = Customer (e.g. "autops"; maps to the distrobox name)
+# - Session = Piece of work (e.g. "wharf" for customer "autops")
+# - Workspace = Aspect of work (e.g. "edit", "serve", "agents")
+# - Window = Single pane (runs `distrobox enter <customer>`)
 #
-# Uses the sessionizer pattern: switch-session --create makes the
-# session and switches to it in one step, no nested tuios, no
-# default shell window to clean up.
+# Picker (fzf if available, numbered menu fallback):
+#   - existing sessions:  "session <name> (space: <space>)"
+#   - customers:          "customer <name>"  -> open/create the customer's
+#                         default session (named after the customer)
+#   - type any other name -> new piece of work; a second picker asks which
+#                         customer (space) it belongs to
 #
-# Environment variables:
-# - TUIOS_SESSION: The current session name
+# New sessions use the sessionizer pattern: switch-session --create makes the
+# session and switches to it in one step (no nested tuios), the distrobox
+# window is direct-exec'd, and the default shell window is closed.
+#
+# Environment variables (set by tuios for command keys):
+# - TUIOS_SESSION: the current session name
 
 set -o pipefail
 
-# Configuration
-TUIOS_BIN="/home/vincent/.local/bin/tuios"
-DISTROBOX_HOMES="/home/vincent/distrobox-homes"
+# Hooks run with a scrubbed environment (minimal PATH, often no HOME):
+# resolve the user's home from the passwd database as a fallback.
+APPARATUS_HOME="${HOME:-$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6)}"
+
+# Resolve the tuios binary (no `command -v` under the minimal PATH): prefer
+# the fixed path baked into the Apparatus OS image, then the per-user location.
+# Override with TUIOS_BIN in the environment.
+TUIOS_BIN="${TUIOS_BIN:-}"
+if [ -z "$TUIOS_BIN" ]; then
+  for _c in /usr/local/bin/tuios "$APPARATUS_HOME/.local/bin/tuios" /usr/bin/tuios; do
+    if [ -x "$_c" ]; then TUIOS_BIN="$_c"; break; fi
+  done
+fi
+# Resolve the distrobox binaries the same way (the pane process is exec'd by
+# the daemon, whose PATH is minimal). On the host they are /usr/bin/distrobox
+# and /usr/bin/distrobox-list; when the daemon runs with a container mount
+# namespace, the host root is visible at /run/host.
+DISTROBOX_BIN="${DISTROBOX_BIN:-}"
+if [ -z "$DISTROBOX_BIN" ]; then
+  for _c in /usr/bin/distrobox /usr/local/bin/distrobox /run/host/usr/bin/distrobox "$APPARATUS_HOME/.local/bin/distrobox"; do
+    if [ -x "$_c" ]; then DISTROBOX_BIN="$_c"; break; fi
+  done
+fi
+DISTROBOX_LIST_BIN="${DISTROBOX_LIST_BIN:-}"
+if [ -z "$DISTROBOX_LIST_BIN" ]; then
+  for _c in /usr/bin/distrobox-list /usr/local/bin/distrobox-list /run/host/usr/bin/distrobox-list "$APPARATUS_HOME/.local/bin/distrobox-list"; do
+    if [ -x "$_c" ]; then DISTROBOX_LIST_BIN="$_c"; break; fi
+  done
+fi
 
 # Debug logging
 DEBUG_LOG="/tmp/tuios-project-launcher-debug.log"
@@ -35,13 +66,15 @@ source "$(dirname "${BASH_SOURCE[0]}")/detect-distrobox.sh"
 
 session="${TUIOS_SESSION:-main}"
 log "=== project-launcher fired ==="
-log "session=$session"
+log "session=$session HOME=[$HOME] APPARATUS_HOME=[$APPARATUS_HOME] TUIOS_BIN=[$TUIOS_BIN] DISTROBOX_LIST_BIN=[$DISTROBOX_LIST_BIN]"
 
-# List all distroboxes (directories in DISTROBOX_HOMES)
-mapfile -t customers < <(ls "$DISTROBOX_HOMES" 2>/dev/null | sort)
+# List all customers: the real distroboxes from distrobox-list (never the
+# ~/distrobox-homes dir - stale dirs and shared-home boxes would skew it)
+mapfile -t customers < <(list_distroboxes)
 
 if [ ${#customers[@]} -eq 0 ]; then
-    echo "No customers found in $DISTROBOX_HOMES"
+    log "distrobox-list returned no boxes"
+    echo "No distroboxes found (distrobox-list is empty)"
     echo "Create a distrobox first with: distrobox create <name>"
     read -r -p "Press Enter to close..." _
     exit 1
@@ -49,101 +82,156 @@ fi
 
 log "Found customers: ${customers[*]}"
 
-# Use fzf for a fuzzy-searchable picker if available, fall back to numbered menu
+# fzf for a fuzzy-searchable picker if available, fall back to numbered menu
 FZF_BIN=""
-for path in "$HOME/.local/bin/fzf" /usr/bin/fzf /usr/local/bin/fzf /home/vincent/distrobox-homes/vtech/.fzf/bin/fzf; do
+for path in "$APPARATUS_HOME/.local/bin/fzf" /usr/bin/fzf /usr/local/bin/fzf; do
     if [ -x "$path" ]; then
         FZF_BIN="$path"
         break
     fi
 done
 
-if [ -n "$FZF_BIN" ]; then
-    customer=$(printf '%s\n' "${customers[@]}" | "$FZF_BIN" \
-        --prompt="Select customer (space) > " \
+# Build picker entries as: <pretty label> TAB kind TAB name TAB space.
+# fzf shows only the first field (--with-nth=1) but returns the whole line,
+# so the kind stays available for parsing without showing as a column.
+#   sessions:  "wharf (autops)"      kind=session  name=wharf  space=autops
+#   customers: "autops"              kind=customer name=autops
+sessions_json=$("$TUIOS_BIN" ls --json 2>&1)
+log "Sessions JSON: $sessions_json"
+mapfile -t entries < <(printf '%s' "$sessions_json" | jq -r '(.sessions? // .)[] | "\(.name) (\(.space // "no space"))\tsession\t\(.name)\t\(.space // "")"' 2>/dev/null)
+for c in "${customers[@]}"; do
+    # A customer whose session already exists (same name) is covered by the
+    # session entry - skip its customer row so names don't show twice
+    if printf '%s' "$sessions_json" | jq -e --arg c "$c" '(.sessions? // .)[] | select(.name == $c) | .name' >/dev/null 2>&1; then
+        continue
+    fi
+    entries+=("$c	customer	$c	")
+done
+
+pick_fzf() {
+    # --print-query: line 1 is the typed query, line 2 the selection (if any)
+    printf '%s\n' "${entries[@]}" | "$FZF_BIN" \
+        --print-query \
+        --delimiter='\t' \
+        --with-nth=1 \
+        --prompt="$1" \
         --height=40% \
         --layout=reverse \
         --border=rounded \
-        --header="Switch to or create a customer workspace")
-    if [ -z "$customer" ]; then
-        log "User quit (fzf)"
-        exit 0
-    fi
-    log "Selected customer via fzf: $customer"
-else
-    # Fallback: numbered menu
-    echo "Select a customer (Space):"
+        --header="$2"
+}
+
+pick_menu() {
+    # Numbered fallback menu; echoes the chosen entry line
+    echo "$2"
     echo "-------------------"
     i=1
-    for c in "${customers[@]}"; do
-        echo "  $i) $c"
+    for e in "${entries[@]}"; do
+        echo "  $i) ${e%%$'\t'*}"   # pretty label is the first field
         ((i++))
     done
+    echo "  t) type a new work name"
     echo "  q) quit"
     echo ""
-    read -r -p "Enter number (or q to quit): " choice
-    if [ "$choice" = "q" ] || [ -z "$choice" ]; then
-        log "User quit"
+    read -r -p "Enter number, t, or q: " choice
+    case "$choice" in
+        q|"") return 1 ;;
+        t)  read -r -p "New work name: " newname; printf 'new: %s\tnew\t%s\t\n' "$newname" "$newname"; return 0 ;;
+    esac
+    if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt ${#entries[@]} ]; then
+        echo "Invalid choice: $choice"
+        return 1
+    fi
+    printf '%s\n' "${entries[$((choice-1))]}"
+}
+
+if [ -n "$FZF_BIN" ]; then
+    pick_out=$(pick_fzf "space (distrobox) > " "Sessions and spaces (distroboxes); type a new session name to create one")
+    query=$(printf '%s\n' "$pick_out" | head -1)
+    sel=$(printf '%s\n' "$pick_out" | tail -1)
+    if [ -n "$sel" ] && printf '%s\n' "${entries[@]}" | grep -qxF "$sel"; then
+        pick="$sel"
+    else
+        pick=$(printf 'new: %s\tnew\t%s\t\n' "$query" "$query")
+    fi
+    log "fzf query=[$query] pick=[$pick]"
+else
+    pick=$(pick_menu) || { log "User quit"; exit 0; }
+    log "menu pick=[$pick]"
+fi
+
+# Parse the full entry line: pretty TAB kind TAB name TAB space
+rest="${pick#*$'\t'}"; kind="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"; name="${rest%%$'\t'*}"; space="${rest#*$'\t'}"
+
+# Validate a free-typed new name against tuios session name rules
+if [ "$kind" = new ]; then
+    # Empty query + Enter = user changed their mind: close quietly, no error
+    if [ -z "$name" ]; then
+        log "Empty query, closing"
         exit 0
     fi
-    if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt ${#customers[@]} ]; then
-        echo "Invalid choice: $choice"
+    if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+        echo "Invalid name '$name' (use letters, digits, . _ -; no spaces or slashes)"
         read -r -p "Press Enter to close..." _
         exit 1
     fi
-    customer="${customers[$((choice-1))]}"
-    log "Selected customer: $customer (choice=$choice)"
-fi
-
-# Check if this customer already has a session
-log "Checking for existing session for $customer"
-session_json=$("$TUIOS_BIN" ls --json 2>&1)
-log "Sessions JSON: $session_json"
-
-existing_session=$(printf '%s' "$session_json" | jq -r --arg c "$customer" \
-    '.sessions[] | select(.name==$c) | .name' | head -1)
-
-if [ -n "$existing_session" ]; then
-    log "Session '$existing_session' exists, checking space"
-    existing_space=$(printf '%s' "$session_json" | jq -r --arg c "$customer" \
-        '.sessions[] | select(.name==$c) | .space // empty' | head -1)
-    # File under space if not already
-    if [ "$existing_space" != "$customer" ]; then
-        log "Filing session '$existing_session' under space '$customer'"
-        "$TUIOS_BIN" set-session-space "$customer" -s "$existing_session" 2>&1
+    # Second picker: which customer (space) does this work belong to?
+    space_entries=()
+    for c in "${customers[@]}"; do space_entries+=("$c"); done
+    if [ -n "$FZF_BIN" ]; then
+        space=$(printf '%s\n' "${space_entries[@]}" | "$FZF_BIN" \
+            --prompt="customer (space) for '$name' > " --height=40% --layout=reverse --border=rounded)
+    else
+        echo "Customer (space) for '$name':"
+        i=1; for c in "${customers[@]}"; do echo "  $i) $c"; ((i++)); done
+        read -r -p "Enter number: " ch
+        space="${customers[$((ch-1))]}"
     fi
-    log "Switching to existing session: $existing_session"
-    "$TUIOS_BIN" switch-session "$existing_session"
-    exit 0
+    [ -z "$space" ] && { log "No space chosen, abort"; exit 0; }
+    kind=session; log "New work '$name' in space '$space'"
 fi
 
-# New session: use sessionizer pattern - create + switch in one step
-log "Creating new session '$customer' (sessionizer pattern)"
+# create_or_switch <session-name> <customer-space>
+create_or_switch() {
+    local sname="$1" cspace="$2"
+    local existing
+    existing=$("$TUIOS_BIN" ls --json 2>/dev/null | jq -r --arg s "$sname" '(.sessions? // .)[] | select(.name==$s) | .name' | head -1)
+    if [ -n "$existing" ]; then
+        log "Session '$sname' exists, ensuring space '$cspace' and switching"
+        cur_space=$("$TUIOS_BIN" ls --json 2>/dev/null | jq -r --arg s "$sname" '(.sessions? // .)[] | select(.name==$s) | .space // empty' | head -1)
+        [ "$cur_space" != "$cspace" ] && "$TUIOS_BIN" set-session-space "$cspace" -s "$sname" 2>&1
+        "$TUIOS_BIN" switch-session "$sname"
+        return 0
+    fi
+    # Create DETACHED with the space in one step: `tuios new --space --detach`
+    # files the session under the space at creation (before the first window
+    # exists), so the after-new-window hook (session-enter.sh) sees the space
+    # and replaces the default shell pane with `distrobox enter <space>`.
+    # Then switch this client to the session. (`tuios new` WITHOUT --detach
+    # would attach from inside a pane and hit the nested-attach guard.)
+    # Do NOT create the box window here too - that races the hook (2 windows).
+    log "Creating new session '$sname' in space '$cspace'"
+    out=$("$TUIOS_BIN" new "$sname" --space "$cspace" --detach 2>&1)
+    log "new output: $out"
+    sleep 0.5   # let the after-new-window hook swap in the distrobox pane
+    out=$("$TUIOS_BIN" switch-session "$sname" 2>&1)
+    log "switch-session output: $out"
+}
 
-# Step 1: Create + switch in one command
-# Note: switch-session --create still creates a default shell window even with
-# open_default_window=false; we close it in step 3b
-out=$("$TUIOS_BIN" switch-session --create "$customer" 2>&1)
-log "switch-session --create output: $out"
-
-# Step 2: File the session under the customer's space
-out=$("$TUIOS_BIN" set-session-space "$customer" -s "$customer" 2>&1)
-log "set-session-space output: $out"
-
-# Step 3: Create the distrobox window (direct exec, no shell flash)
-log "Creating distrobox window in session '$customer'"
-out=$("$TUIOS_BIN" new-window "$customer" -s "$customer" -- distrobox enter "$customer" 2>&1)
-log "new-window output: $out"
-
-# Step 3b: Close the default shell window that switch-session --create made
-# The distrobox window is named "$customer"; close any window that isn't
-windows_json=$("$TUIOS_BIN" list-windows -s "$customer" --json 2>&1)
-log "Windows after creation: $windows_json"
-default_window=$(printf '%s' "$windows_json" | jq -r --arg c "$customer" \
-    '.windows[] | select(.name != $c) | .window_id' | head -1)
-if [ -n "$default_window" ]; then
-    log "Closing default window: $default_window"
-    "$TUIOS_BIN" close-window "$default_window" -s "$customer" 2>&1
-fi
+case "$kind" in
+    session)
+        # Existing session, or new work name: file under its space (customer)
+        [ -z "$space" ] && space="$name"   # default: space = session name
+        create_or_switch "$name" "$space"
+        ;;
+    customer)
+        create_or_switch "$name" "$name"
+        ;;
+    *)
+        echo "Unknown pick: $pick"
+        read -r -p "Press Enter to close..." _
+        exit 1
+        ;;
+esac
 
 log "=== project-launcher done ==="
