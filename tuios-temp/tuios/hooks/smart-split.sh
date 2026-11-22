@@ -1,52 +1,127 @@
 #!/bin/bash
-# tuios smart-split (POC)
+# smart-split.sh - Smart split for Apparatus distrobox integration
+# ================================================================
+# This hook creates a new pane in the same distrobox as the current pane.
+# It's bound to prefix+- (horizontal) and prefix+| (vertical) via
+# [[keybindings.command]] in config.toml.
 #
-# Port of apparatus's kitty smart-split for tuios. Instead of scanning
-# the process tree (what the kitty version does via `kitty @ ls` + jq,
-# and what we tried - with much more pain - against WezTerm's mux
-# panes), this reads the new window's cwd directly: apparatus distrobox
-# homes live at .../distrobox-homes/<name>, and tuios already reports
-# a real `cwd` field per window via `list-windows --json`. If the new
-# window's cwd falls under a distrobox home, re-enter that distrobox.
+# How it works:
+# 1. Detects the current pane's distrobox using multiple methods
+# 2. If in a distrobox, creates a new pane with `distrobox enter <name>`
+# 3. If not in a distrobox, falls back to normal split
 #
-# NOTE: the tuios daemon runs hooks with a minimal PATH that does not
-# include ~/.local/bin, so every call below uses the absolute path to
-# the tuios binary - a bare `tuios` silently fails as "command not
-# found" under the hook's environment (found via debug logging after
-# the hook appeared to run but never actually entered the container).
-TUIOS=/home/vincent/.local/bin/tuios
+# The new pane is created with:
+# - The same distrobox
+# - Direct exec (no shell flash, no echoed commands)
+#
+# Note: We don't pass --cwd because distrobox enter handles the home
+# directory and cwd automatically based on the distrobox configuration.
+# The distrobox will start in its configured home directory.
+#
+# Environment variables available:
+# - TUIOS_ACTIVE_PANE_ID: The pane being split from
+# - TUIOS_ACTIVE_PANE_CWD: The cwd of the pane being split from
+# - TUIOS_SESSION: The current session name
+# - TUIOS_SPACE: The current space name
+# - TUIOS_WINDOW_ID: The window ID (for the new pane)
+#
+# Usage:
+#   smart-split.sh [horizontal|vertical]
 
+set -o pipefail
+
+# Configuration
+TUIOS_BIN="/home/vincent/.local/bin/tuios"
+DISTROBOX_HOMES="/home/vincent/distrobox-homes"
+
+# Debug logging
+DEBUG_LOG="/tmp/tuios-smart-split-debug.log"
 log() {
-  printf '%s %s\n' "$(date +%H:%M:%S)" "$1" >> /tmp/smart-split-tuios-debug.log
+    printf '%s [%s] %s\n' "$(date +%H:%M:%S)" "$$" "$1" >> "$DEBUG_LOG"
 }
 
-id="${TUIOS_WINDOW_ID:-}"
-log "--- hook fired, TUIOS_WINDOW_ID=$id PATH=$PATH which-tuios=$(command -v "$TUIOS" 2>&1) which-jq=$(command -v jq 2>&1)"
-[ -z "$id" ] && { log "no id, exit"; exit 0; }
+# Source the detection helper
+source "$(dirname "${BASH_SOURCE[0]}")/detect-distrobox.sh"
 
-# The new window's cwd field is empty until its shell actually starts
-# and reports it via OSC7 - that doesn't happen instantly, so poll for
-# it instead of trusting a single fixed delay (found via debug
-# logging: at a flat 0.3s sleep, cwd was still empty).
-cwd=""
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  sleep 0.2
-  raw=$("$TUIOS" list-windows --json 2>&1)
-  cwd=$(printf '%s' "$raw" | jq -r --arg id "$id" '.windows[] | select(.window_id==$id) | .cwd // empty' 2>&1)
-  [ -n "$cwd" ] && break
-done
-log "resolved cwd=[$cwd]"
-[ -z "$cwd" ] && { log "no cwd after polling, exit"; exit 0; }
+# Get parameters
+direction="${1:-vertical}"
 
-name=$(printf '%s' "$cwd" | sed -n 's#.*/distrobox-homes/\([^/]*\).*#\1#p')
-log "resolved name=[$name]"
-[ -z "$name" ] && { log "no name match, exit"; exit 0; }
+# Get environment variables
+pane_id="${TUIOS_ACTIVE_PANE_ID:-}"
+cwd="${TUIOS_ACTIVE_PANE_CWD:-}"
+session="${TUIOS_SESSION:-}"
+# TUIOS_SPACE is not reliably set, so we query it from the daemon
+space=$(get_current_space "$session")
+[ -z "$space" ] && space="${TUIOS_SPACE:-}"
+window_id="${TUIOS_WINDOW_ID:-}"
 
-# exec, not a plain command: replaces this pane's shell process with
-# distrobox-enter instead of running it as a child of that shell.
-# Without this, exiting the container just drops back to the host
-# shell underneath instead of closing the pane - kitty's smart-split
-# avoids the same problem the same way (`exec distrobox enter ...`).
-out=$("$TUIOS" send-text -w "$id" "exec distrobox enter $name
-" 2>&1)
-log "send-text output: $out (exit=$?)"
+log "=== smart-split fired ==="
+log "direction=$direction pane_id=$pane_id cwd=$cwd session=$session space=$space window_id=$window_id"
+
+# Detect the distrobox using multiple methods
+name=""
+
+# Method 1: If we're in a space that matches a distrobox, use that
+if [ -n "$space" ] && is_distrobox "$space"; then
+    name="$space"
+    log "Method 1: Space '$space' is a distrobox"
+fi
+
+# Method 2: If the session name matches a distrobox, use that
+if [ -z "$name" ] && is_distrobox "$session"; then
+    name="$session"
+    log "Method 2: Session '$session' is a distrobox"
+fi
+
+# Method 3: Detect from the pane's process tree (most reliable)
+if [ -z "$name" ] && [ -n "$pane_id" ]; then
+    name=$(detect_container_id "$pane_id")
+    if [ -n "$name" ] && is_distrobox "$name"; then
+        log "Method 3: Detected distrobox '$name' from pane process tree"
+    fi
+fi
+
+# Method 4: Fall back to cwd detection
+if [ -z "$name" ] && [ -n "$cwd" ]; then
+    name=$(detect_distrobox_from_cwd "$cwd")
+    if [ -n "$name" ] && is_distrobox "$name"; then
+        log "Method 4: Detected distrobox '$name' from pane cwd"
+    fi
+fi
+
+log "Final distrobox name: [$name]"
+
+# Build session flag
+sflag=()
+if [ -n "$session" ]; then
+    sflag=(-s "$session")
+fi
+
+# If we detected a distrobox, use split-window with direction + command
+# split-window supports both direction AND a command to run directly,
+# so the new pane goes in the requested direction AND enters the distrobox.
+# Note: We don't pass --cwd because distrobox enter handles it automatically
+if [ -n "$name" ]; then
+    log "Creating split in direction '$direction' with distrobox enter $name"
+    
+    # split-window <direction> [command...] - direction is respected!
+    # horizontal = new pane below, vertical = new pane to the right
+    cmd_args=("$TUIOS_BIN" split-window "$direction" "${sflag[@]}" --name "$name" -- "distrobox" "enter" "$name")
+    log "Running: ${cmd_args[*]}"
+    
+    out=$("${cmd_args[@]}" 2>&1)
+    log "split-window output: $out"
+    log "split-window exit code: $?"
+else
+    # No distrobox detected, use normal split
+    log "No distrobox detected, using normal split"
+    
+    cmd_args=("$TUIOS_BIN" split-window "$direction" "${sflag[@]}")
+    log "Running: ${cmd_args[*]}"
+    
+    out=$("${cmd_args[@]}" 2>&1)
+    log "split-window output: $out"
+    log "split-window exit code: $?"
+fi
+
+log "=== smart-split done ==="
