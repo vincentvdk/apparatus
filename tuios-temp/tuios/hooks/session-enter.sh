@@ -57,10 +57,21 @@ fi
 
 [ -n "$space" ] && is_distrobox "$space" || exit 0
 
-# Only act when this new window is the session's only window (a fresh
-# session, or a restored session whose single window is a fresh shell)
+# Skip windows that are already the distrobox pane (the hook creates one
+# named after the space; a fresh one's process may not be visible yet, so
+# also check the name)
+if [ "$TUIOS_WINDOW_NAME" = "$space" ]; then
+    log "window is already the box pane (name match)"
+    exit 0
+fi
+
+# Only act when this new window is the session's ONLY window (a fresh
+# session, or a restored session whose single window is a fresh shell).
+# (-s alone lists every workspace of the session; --all cannot be combined
+# with -s. The name check above is what stops the hook from replacing its own
+# box pane in a loop when the count momentarily reads 1.)
 count=$("$TUIOS_BIN" list-windows -s "$session" --json 2>/dev/null | jq '[.windows[]] | length' 2>/dev/null)
-log "window count: $count"
+log "window count (session): $count"
 [ "$count" = "1" ] || exit 0
 
 # If the lone window is already inside a distrobox, nothing to do

@@ -92,11 +92,11 @@ tuios new-window wharf -s wharf -- distrobox enter autops
 
 ### New sessions enter the space's distrobox automatically
 
-The `after-new-window` daemon hook (`hooks/session-enter.sh`): when a session whose space is a distrobox gets its first window as a plain shell, the shell is replaced in place with `distrobox enter <space>`. This covers every creation path — go-to `# name`, `N`, `tuios new --space`, `prefix+alt+n`. Sessions created *without* a space (e.g. go-to `# wharf`) get the space **inferred from the new window's cwd**: if it starts under `~/distrobox-homes/<box>`, the session is filed under that box's space automatically. To pick the space explicitly, use `prefix+alt+n`. Daemon hooks load at daemon start: use `tuios kill-server` + start again from the host after changing `[hooks]` (`restart-server` did not reload hooks in v0.13.3 testing).
+The `after-new-window` daemon hook (`hooks/session-enter.sh`): when a session whose space is a distrobox gets its first window as a plain shell, the shell is replaced in place with `distrobox enter <space>`. This covers every creation path — go-to `# name`, `N`, `tuios new --space`, `prefix+alt+n`. Sessions created *without* a space (e.g. go-to `# wharf`) get the space **inferred from the new window's cwd**: if it starts under `~/distrobox-homes/<box>`, the session is filed under that box's space automatically. To pick the space explicitly, use `prefix+alt+n`. Daemon hooks load at daemon start: after changing `[hooks]`, run `tuios restart-server` from the host (fall back to `kill-server` + start if `tuios list-hooks` doesn't show the hook) — see "Daemon lifecycle" below.
 
 ### Empty workspaces enter the distrobox automatically
 
-`[workspaces] new_window_when_empty = false` plus the `after-workspace-switch` daemon hook (`hooks/workspace-enter.sh`): switching to an **empty** workspace in a session whose space is a distrobox opens the first pane directly with `distrobox enter <space>` (no plain shell first). Workspaces in non-distrobox sessions still get a plain shell. Daemon hooks load at daemon start — after changing `[hooks]`, run `tuios restart-server` from the host.
+`[workspaces] new_window_when_empty = false` plus the `after-workspace-switch` daemon hook (`hooks/workspace-enter.sh`): switching to an **empty** workspace in a session whose space is a distrobox opens the first pane directly with `distrobox enter <space>` (no plain shell first). Workspaces in non-distrobox sessions still get a plain shell. Same daemon-start reload rule as above.
 
 ### Smart splits and smart new window
 
@@ -170,9 +170,17 @@ After changing grants: `tuios config apply` from **outside** tuios (widening cha
 
 - Config lives **only on the host**: `~/.config/tuios/config.toml` (hot-reloaded on save; an invalid file is ignored with an on-screen error), hooks in `~/.config/tuios/hooks/`, executable. It ships in the OS image at `/usr/share/apparatus/tuios/` and is applied to the host `~/.config/` at build/first boot.
 - The `tuios` config dir is **not** part of butler's synced list — tuios is never started inside a distrobox, so boxes never need this config. Do not add it to `sync-configs`.
-- `tuios keybinds list` / `tuios keybinds doctor` inspect bindings from the shell; most settings are also editable live (`prefix+k` keybind manager, `prefix+,` settings).
+- The config can be split with `include = ["..."]` at the top of `config.toml` (before any table) or a `config.d/` directory; later files win, `config.toml` last. `disabled = true` on a `[[keybindings.command]]` entry removes an entry from an earlier file. Debug which file sets a key with `tuios config origin <key>`.
+- `tuios keybinds list` / `tuios keybinds doctor` / `tuios keybinds explain <key>` inspect bindings from the shell; most settings are also editable live (`prefix+k` keybind manager, `prefix+,` settings). After the leader, a which-key popup shows the prefix keys (`appearance.whichkey_enabled = false` to disable). The command palette (`ctrl+p`) searches actions with `#` to rebind them.
 - Hide the rail's file browser with `[appearance.sidebar] sections = "sessions,terminals,agents"`.
-- Requires `jq` (hooks); `fzf` optional (launcher picker). Install the tuios binary at `/usr/local/bin/tuios` in the OS image (the hooks' preferred path), pinned to a current release.
+- Requires `jq` (hooks); `fzf` optional (launcher picker). Install the tuios binary at `/usr/local/bin/tuios` in the OS image (the hooks' preferred path), pinned to a current release (≥ v0.13.3: spaces, `switch-session`, `set-session-space` need ≥ v0.10; plugin API ≥ v0.11).
+
+## Daemon lifecycle
+
+- Daemon-side `[hooks]`/`[daemon]` apply at daemon start: after changing them run `tuios restart-server` from a host terminal; if `tuios list-hooks` doesn't show the new hook, use `tuios kill-server` + start again. `restart-server --dry-run` shows what would stop (every pane program ends; sessions come back with layout + history + fresh shells).
+- For a tuios **version** bump, prefer `tuios daemon upgrade` (v0.13.1+, experimental): panes keep their programs/pids; clients reattach automatically.
+- `switch-session` from inside a pane needs the `admin` grant — the hooks rely on it (`[agents.permissions] grants` includes `admin`, never `respond`).
+- `split-window`/`new-window` with a command close the pane when the command exits (a failed `distrobox enter` therefore makes the pane vanish; `--keep-open` would show the error instead). If splits flash and disappear, check the daemon's mount namespace first (it must be host-started) — `ls /proc/$(pgrep -f 'tuios daemon' | head -1)/root/usr/bin/distrobox`.
 
 ## Troubleshooting
 
