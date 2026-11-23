@@ -76,6 +76,7 @@ butler  # Navigate to "Skip List"
 - `session-enter.sh` guards against closing panes by checking the window NAME against the space before the count check (a fresh box pane's process isn't visible to `detect_container_id` yet, and the session window count can momentarily read 1 right after a replace — without the name check the hook loops and eats split windows). Note `list-windows --all` cannot be combined with `-s` in v0.13.3.
 - Install tuios (pin >= v0.13.3) at `/usr/local/bin/tuios` in the OS image, plus `fzf` and `jq` packages. v0.8.5 lacks spaces/`switch-session` and silently breaks the launcher.
 - Known upstream bug (see `ISSUES.md`): nested-attach guard compares raw pty dev_t, which collides between host and container devpts -> false "You are inside session" on the host. Workaround: `startup.session = "main"`.
+- Podman/crun can fail to start containers with `join keyctl ... Disk quota exceeded` when the kernel keyring quota is exhausted. Ship `/etc/sysctl.d/99-apparatus-keys.conf` in the image with `kernel.keys.maxkeys = 20000` and `kernel.keys.maxbytes = 2000000` (see docs/troubleshooting.md).
 - Docs: `docs/tuios.md` (Zensical). Update it in the same commit as any tuios change.
 
 ## Versioning

@@ -55,6 +55,10 @@ after-new-window = "~/.config/tuios/hooks/session-enter.sh"
 # theme = "tokyo_night"
 # For now, use terminal colors to avoid theme conflicts
 border_style = 'normal'
+# No spacing between windows: no empty cells between panes, and one shared
+# divider instead of two borders between tiled panes
+gap = 0
+shared_borders = true
 dockbar_position = 'top'
 hide_window_buttons = true
 window_button_style = 'dots'

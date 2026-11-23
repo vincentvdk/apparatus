@@ -443,6 +443,29 @@ This guide covers common issues you might encounter with Apparatus OS and how to
 
 ## Distrobox Issues
 
+### Podman fails to start a container: "join keyctl ... Disk quota exceeded"
+
+**Symptom**: starting any podman container (e.g. via `distrobox enter`/`distrobox create`) fails with:
+
+```
+Error: OCI runtime error: unable to start container "...": crun: join keyctl `...`: Disk quota exceeded
+```
+
+**Cause**: the kernel's per-user keyring quota (`kernel.keys.maxkeys` / `kernel.keys.maxbytes`, defaults 200 / 20000) is exhausted — crun joins a keyctl when starting a container, and many containers/sessions add up.
+
+**Fix** (immediate):
+
+```bash
+sudo sysctl -w kernel.keys.maxkeys=20000 kernel.keys.maxbytes=2000000
+```
+
+**Fix** (persistent — bake into the OS image so it survives reboots), e.g. `/etc/sysctl.d/99-apparatus-keys.conf`:
+
+```
+kernel.keys.maxkeys = 20000
+kernel.keys.maxbytes = 2000000
+```
+
 ### Distrobox Not Creating Containers
 
 **Symptom**: `just create-box` / `distrobox-assemble create` fails.

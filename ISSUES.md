@@ -1,5 +1,21 @@
 # ISSUES — to file upstream later
 
+## 0. `tuios set-config` truncated config.toml (v0.13.3)
+
+**Repo:** `Gaurav-Gosain/tuios`
+**Severity:** high (destroys user config)
+
+Running `tuios set-config appearance.shared_borders false` (and `true`) from a shell with `HOME=/home/vincent` rewrote `~/.config/tuios/config.toml` down to just:
+
+```toml
+[appearance]
+shared_borders = true
+```
+
+i.e. the whole 351-line config was replaced by only the changed key — all other settings, keybindings, command entries and hooks were lost (recoverable only from a backup). Expected: only the one key's lines change in place, as the config-files docs describe. Repro: any `tuios set-config <key> <value>` on v0.13.3 with a large existing config.toml. Workaround: edit `config.toml` by hand and run `tuios config apply`; do not use `set-config` for experiments.
+
+## 1. Nested-attach guard false-positives on host ptys that collide with container ptys (dev_t not unique across devpts instances)
+
 ## 1. Nested-attach guard false-positives on host ptys that collide with container ptys (dev_t not unique across devpts instances)
 
 **Repo:** `Gaurav-Gosain/tuios`
